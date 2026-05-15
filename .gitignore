@@ -1,0 +1,33 @@
+# Secrets — NEVER commit
+api_info.txt
+
+# Python build / cache
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# Per-user editor config that shouldn't be shared
+.vscode/settings.local.json
+.idea/
+
+# User data and generated artifacts — never committed.
+# Keep the directory structure via .gitkeep so the pipeline finds the dirs.
+input/*
+!input/.gitkeep
+output/*
+!output/.gitkeep
