@@ -19,6 +19,14 @@ Frames come from fold_1 TRAIN only (never test): one clean part box, no leak box
 --cls 5812: exhaust pipe (class 2), output output_pilot_5812/. Frames have NO 5812 box; pipes have many
   003 boxes per image, so one clean 003 box per frame is picked, sized like the real 5812 boxes
   (5th pct short side .. 95th pct long side). Corrosion variants; no P2 masks (P2 was rejected on 4553).
+
+Other input images (stage masks only; later stages read the frames.json it writes):
+  python tools/auto_mask_pilot.py masks --cls 5812 --images D:/some/folder --out D:/some/out
+  python tools/auto_mask_pilot.py generate --cls 5812 --out D:/some/out --model gemini-nano-banana-2.1 \\
+      --methods P1 --variant heavy_scaling --pad 0.75
+--images: one image or a folder (recursive). Each image needs a YOLO label .txt with the same stem,
+  next to it or in a sibling labels/ folder; images without one are skipped. Up to 10 are picked.
+--out: pass the same folder on every stage. masks refuses to overwrite frames from a different input.
 """
 
 from __future__ import annotations
@@ -99,22 +107,41 @@ def size_range() -> tuple[int, int]:
     return int(np.percentile(short, 5)), int(np.percentile(long_, 95))
 
 
-def pick_frames(n: int = N_FRAMES) -> list[dict]:
+def image_label_pairs(src: Path | None):
+    """(image, YOLO label) pairs. Default: fold_1 train. Else src = one image or a folder (searched
+    recursively); the label is the same-stem .txt next to the image or in a sibling labels/ folder."""
+    if src is None:
+        for lab in sorted(FOLD.glob("labels/*.txt")):
+            img = image_of(lab)
+            if img:
+                yield img, lab
+        return
+    imgs = [src] if src.is_file() else sorted(p for p in src.rglob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    for img in imgs:
+        lab = next((p for p in (img.with_suffix(".txt"), img.parent.parent / "labels" / f"{img.stem}.txt")
+                    if p.exists()), None)
+        if lab:
+            yield img, lab
+        else:
+            print("skip, no label .txt:", img)
+
+
+def pick_frames(n: int = N_FRAMES, src: Path | None = None) -> list[dict]:
     multi = CLS == "5812"  # pipes: many 003 boxes per image, pick one in the real-5812 size range
-    lo, hi = size_range() if multi else (MIN_SIDE, 10 ** 9)
+    lo, hi = size_range() if multi else (MIN_SIDE, 10 ** 9)  # size statistics always from fold_1 train
     cands = []
-    for lab in sorted(FOLD.glob("labels/*.txt")):
+    for img, lab in image_label_pairs(src):
         cls = [l.split()[0] for l in lab.read_text().splitlines() if l.strip()]
         if LEAK_CLS in cls or (not multi and cls.count(PART_CLS) != 1):
             continue
-        img = image_of(lab)
-        if img:
-            w, h = Image.open(img).size
-            boxes = [b for c, b in yolo_boxes(lab, w, h) if c == PART_CLS
-                     and min(b[2] - b[0], b[3] - b[1]) >= lo and max(b[2] - b[0], b[3] - b[1]) <= hi]
-            if boxes:
-                cands.append((img, lab, boxes))
-    picked = random.Random(SEED).sample(cands, n)
+        w, h = Image.open(img).size
+        boxes = [b for c, b in yolo_boxes(lab, w, h) if c == PART_CLS
+                 and min(b[2] - b[0], b[3] - b[1]) >= lo and max(b[2] - b[0], b[3] - b[1]) <= hi]
+        if boxes:
+            cands.append((img, lab, boxes))
+    if not cands:
+        raise SystemExit(f"no usable image in {src or FOLD}: needs a clean class-{PART_CLS} box, no class-{LEAK_CLS} box")
+    picked = random.Random(SEED).sample(cands, min(n, len(cands)))
     variants = CORROSION_VARIANTS if multi else VARIANTS
     frames = []
     for i, (img, lab, boxes) in enumerate(picked):
@@ -201,7 +228,12 @@ def sheet(rows: list[list[tuple[Image.Image, str]]], path: Path, tile=240):
 
 # ---------------------------------------------------------------- stages
 
-def stage_masks():
+def stage_masks(src: Path | None = None):
+    source = str(src or FOLD)
+    if (OUT / "frames.json").exists():  # never overwrite another input's frames: its results point at them
+        old = json.loads((OUT / "frames.json").read_text(encoding="utf-8")).get("source", str(FOLD))
+        if old != source:
+            raise SystemExit(f"{OUT} holds frames from {old}; pass --out <new folder> for {source}")
     import torch
     from transformers import Sam2Model, Sam2Processor
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -209,7 +241,7 @@ def stage_masks():
     model = Sam2Model.from_pretrained(SAM_ID).to(device).eval()
     (OUT / "auto_masks").mkdir(parents=True, exist_ok=True)
     pipe = CLS == "5812"
-    frames, kept = pick_frames(N_FRAMES * 3 if pipe else N_FRAMES), []  # 5812: spares replace empty masks
+    frames, kept = pick_frames(N_FRAMES * 3 if pipe else N_FRAMES, src), []  # 5812: spares replace empty masks
     rows = []
     for f in frames:
         if len(kept) == N_FRAMES:
@@ -239,7 +271,7 @@ def stage_masks():
                      (overlay(crop, part), f"P1 whole part ({f['part_coverage']:.0%})")] +
                     ([(overlay(crop, p2), f"P2 {shape}")] if len(masks) == 2 else []))
     leak_src = LEAK_REPO / "synthleak" / "mask_generator.py"
-    meta = {"cls": CLS, "min_side": MIN_SIDE, "seed": SEED, "sam": SAM_ID, "fold_train": str(FOLD),
+    meta = {"cls": CLS, "min_side": MIN_SIDE, "seed": SEED, "sam": SAM_ID, "fold_train": str(FOLD), "source": source,
             "leak_shapes_sha256": hashlib.sha256(leak_src.read_bytes()).hexdigest(), "frames": kept}
     (OUT / "frames.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     sheet(rows, OUT / "preview_masks.png")
@@ -353,12 +385,18 @@ if __name__ == "__main__":
     ap.add_argument("--cls", default="4553", choices=sorted(CLASSES))
     ap.add_argument("--variant", help="generate: override every frame's variant (own output folder)")
     ap.add_argument("--pad", type=float, help="generate: crop = part box + PAD per side, same mask (seam fix)")
+    ap.add_argument("--images", type=Path, help="masks: one image or a folder (YOLO .txt labels needed); "
+                                                "default fold_1 train")
+    ap.add_argument("--out", type=Path, help="output folder for every stage; default output_pilot_<cls>")
     a = ap.parse_args()
     CLS = a.cls
     PART_CLS, LEAK_CLS, PART_TYPE, OUT, MIN_SIDE = CLASSES[CLS]
-    if a.stage == "generate":
+    OUT = a.out or OUT
+    if a.stage == "masks":
+        stage_masks(a.images)
+    elif a.stage == "generate":
         stage_generate(a.model, tuple(a.methods.split(",")), a.variant, a.pad)
     elif a.stage == "compare":
         stage_compare(a.model)
     else:
-        {"masks": stage_masks, "review": stage_review}[a.stage]()
+        stage_review()
