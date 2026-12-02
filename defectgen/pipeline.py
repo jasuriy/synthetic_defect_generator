@@ -28,6 +28,9 @@ is implied by the part.
 Pipe-corrosion behaviour is FROZEN — for (EXHAUST_PIPE, CORROSION) jobs the
 image-generation pipeline is byte-identical to v7. Only label JSON gains
 two new metadata fields (`defect_type`, etc.); image bytes are untouched.
+Exception, opt-in only (2026-12-02): DefectJob.feather_sigma overrides the
+pipe feather sigma; default None keeps v7 bytes. Why / how / revert: see
+_feather_painted_mask.
 """
 
 from __future__ import annotations
@@ -80,6 +83,9 @@ class DefectJob:
     # When supplied, the pipeline uses this verbatim instead of generating a
     # procedural elliptical mask. Not serialised in to_dict (numpy array).
     custom_mask: np.ndarray | None = None
+    # Optional override of the EXHAUST-PIPE feather sigma (px). None = frozen v7 behaviour
+    # (sigma = 15% of the crop's short side). Added 2026-12-02, see _feather_painted_mask.
+    feather_sigma: float | None = None
 
     @property
     def defect_type(self) -> DefectType:
@@ -89,6 +95,8 @@ class DefectJob:
     def to_dict(self) -> dict:
         # exclude custom_mask (numpy array) from the JSON sidecar; record a flag instead
         d = {k: v for k, v in asdict(self).items() if k != "custom_mask"}
+        if self.feather_sigma is None:  # keep default label JSON identical to before 2026-12-02
+            del d["feather_sigma"]
         d["variant"] = self.variant.value
         d["part_type"] = self.part_type.value
         d["defect_type"] = self.defect_type.value
@@ -277,12 +285,12 @@ def run_defect_job(
         # feathering to prevent Gemini-edited background from bleeding past
         # the painted boundary on large irregular crops.
         if job.part_type == PartType.EXHAUST_PIPE:
-            mask = _feather_painted_mask(mask, crop_w, crop_h)
+            mask = _feather_painted_mask(mask, crop_w, crop_h, sigma=job.feather_sigma)
         else:
             mask = _feather_painted_mask_inward(mask, crop_w, crop_h)
         log.info("[%s] using hand-painted mask (coverage=%.1f%%, feather=%.1fpx)",
                  stem, (mask > 0.05).mean() * 100,
-                 _adaptive_feather_sigma(crop_w, crop_h))
+                 job.feather_sigma or _adaptive_feather_sigma(crop_w, crop_h))
     else:
         mask = generate_corrosion_mask(
             crop_size=(crop_w, crop_h),
@@ -385,7 +393,9 @@ def _adaptive_feather_sigma(crop_w: int, crop_h: int) -> float:
     return max(8.0, min(crop_w, crop_h) * 0.15)
 
 
-def _feather_painted_mask(mask: np.ndarray, crop_w: int, crop_h: int) -> np.ndarray:
+def _feather_painted_mask(
+    mask: np.ndarray, crop_w: int, crop_h: int, sigma: float | None = None,
+) -> np.ndarray:
     """Gaussian-blur a painted mask, then renormalise its peak to 0.95.
 
     Renormalisation matters because heavy blurring drops the peak alpha (alpha
@@ -396,8 +406,31 @@ def _feather_painted_mask(mask: np.ndarray, crop_w: int, crop_h: int) -> np.ndar
     spreads both inward and outward from the painted boundary). Pipe outputs
     have been validated against this exact behaviour — do not modify. For
     muffler crops, see `_feather_painted_mask_inward` instead.
+
+    CHANGE 2026-12-02 (owner Bek approved): optional `sigma` argument.
+      WHY: for 5812 the SAM mask touched the crop border, so the alpha stayed
+        0.4-0.9 there and the rust ended in a straight seam across the pipe.
+        A wider crop around the same mask fixes the seam, but the default
+        sigma grows with the crop and spread 43% of the alpha outside the
+        003 label box (8% before). Passing the sigma of the ORIGINAL small
+        crop keeps the seam fix and puts the spread back to 14% of alpha
+        (5% of pixels above 0.3). Numbers: PROJECT_STATE.md section 7f.
+      HOW: `sigma=None` (default) computes the same adaptive sigma as before,
+        so every existing caller is byte-identical (proved with a mocked-
+        Gemini run: mask, final JPG and label JSON hashes unchanged).
+        Callers opt in via DefectJob.feather_sigma (only
+        tools/auto_mask_pilot.py --pad uses it).
+      REVERT (search "feather_sigma" / "2026-12-02" in this file): remove the
+        `sigma` parameter here and restore the plain
+        `sigma = _adaptive_feather_sigma(crop_w, crop_h)` line; remove the
+        DefectJob.feather_sigma field, the 2 lines in to_dict, the
+        `sigma=job.feather_sigma` argument and `job.feather_sigma or` in the
+        log call in run_defect_job, and the 3-line note in the module
+        docstring. Then in tools/auto_mask_pilot.py remove `feather_sigma=`
+        and the `sigma` lines in stage_generate.
     """
-    sigma = _adaptive_feather_sigma(crop_w, crop_h)
+    if sigma is None:
+        sigma = _adaptive_feather_sigma(crop_w, crop_h)
     if sigma <= 0:
         return mask
     from PIL import ImageFilter
