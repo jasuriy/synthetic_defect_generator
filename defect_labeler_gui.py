@@ -67,6 +67,8 @@ PART_REFERENCE_DIRS: dict[PartType, Path] = {
         PROJECT_DIR.parent / "reference_pool" / "소음기 부식(손상)(5822)",
     PartType.FINAL_DRIVE:
         PROJECT_DIR.parent / "reference_pool" / "종감속기 기름누출(4553)",
+    PartType.TRANSMISSION:  # folder does not exist yet; the picker just shows nothing
+        PROJECT_DIR.parent / "reference_pool" / "변속기 기름누출(4523)",
 }
 
 # Per-part bbox outline colour on the canvas.
@@ -75,6 +77,7 @@ PART_BBOX_COLORS: dict[PartType, QColor] = {
     PartType.EXHAUST_PIPE: QColor(255, 220, 0),    # yellow
     PartType.MUFFLER:      QColor(80, 180, 255),   # cyan-blue
     PartType.FINAL_DRIVE:  QColor(120, 230, 90),   # lime-green
+    PartType.TRANSMISSION: QColor(255, 120, 200),  # pink
 }
 
 # Default mask-painter brush radius (pixels in crop coords). Larger crops
@@ -83,6 +86,7 @@ PART_BRUSH_SIZES: dict[PartType, int] = {
     PartType.EXHAUST_PIPE: 24,
     PartType.MUFFLER:      48,
     PartType.FINAL_DRIVE:  40,
+    PartType.TRANSMISSION: 48,
 }
 
 # Single-letter keyboard shortcut for each part type.
@@ -90,6 +94,7 @@ PART_SHORTCUT_KEYS: dict[PartType, str] = {
     PartType.EXHAUST_PIPE: "E",
     PartType.MUFFLER:      "M",
     PartType.FINAL_DRIVE:  "F",
+    PartType.TRANSMISSION: "T",
 }
 
 
