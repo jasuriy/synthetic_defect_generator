@@ -31,3 +31,8 @@ input/*
 !input/.gitkeep
 output/*
 !output/.gitkeep
+
+# Pilot outputs, review sheets and graph cache (generated, large)
+output_pilot*/
+label_check_5812/
+graphify-out/
