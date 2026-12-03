@@ -25,7 +25,7 @@ Other input images (stage masks only; later stages read the frames.json it write
   python tools/auto_mask_pilot.py generate --cls 5812 --out D:/some/out --model gemini-nano-banana-2.1 \\
       --methods P1 --variant heavy_scaling --pad 0.75
 --images: one image or a folder (recursive). Each image needs a YOLO label .txt with the same stem,
-  next to it or in a sibling labels/ folder; images without one are skipped. Up to 10 are picked.
+  next to it or in a sibling labels/ folder; images without one are skipped. Up to --n (default 10) are picked.
 --out: pass the same folder on every stage. masks refuses to overwrite frames from a different input.
 """
 
@@ -35,6 +35,7 @@ import argparse
 import hashlib
 import json
 import random
+import shutil
 import sys
 from pathlib import Path
 
@@ -62,9 +63,12 @@ PART_CLS, LEAK_CLS, PART_TYPE, OUT, MIN_SIDE = CLASSES[CLS]
 N_FRAMES = 10
 SEED = 0
 VARIANTS = ["aged_stain", "wet_seepage", "heavy_leak"]  # the 3 judged plausible before; rotated per frame
+# 4523: heavy_leak left out, it draws drips that real photos do not show (PROJECT_STATE 7m, 7n)
+VARIANTS_4523 = ["aged_stain", "wet_seepage"]
 # 5812: real boxes show rust / scale at pipe joints, not holes, so perforation / critical_failure are left out.
 CORROSION_VARIANTS = ["light_surface_rust", "moderate_pitting", "heavy_scaling"]
 SAM_ID = "facebook/sam2.1-hiera-large"
+LEAK_EDGE = 0.05  # soft edge of leak parts, share of the crop's short side (GUI: 15%)
 CROP_PAD = 0.05   # generation crop = label box + 5% per side
 SAM_PAD = 0.25    # SAM sees label box + 25% context
 
@@ -81,6 +85,25 @@ def yolo_boxes(label_path: Path, w: int, h: int) -> list[tuple[str, tuple[int, i
         out.append((c, (round((cx - bw / 2) * w), round((cy - bh / 2) * h),
                         round((cx + bw / 2) * w), round((cy + bh / 2) * h))))
     return out
+
+
+def relabel(text: str, part_cls: str, leak_cls: str, box, w: int, h: int) -> str:
+    """YOLO label text with the class of `box` (pixels) changed from part to defect, all else kept as is.
+    Replace, not add: no real defect box sits on a part box (PROJECT_STATE 7v)."""
+    def iou(a, b):
+        iw, ih = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+        i = max(0, iw) * max(0, ih)
+        return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i)
+    lines, hits = text.splitlines(keepends=True), 0
+    for n, line in enumerate(lines):
+        f = line.split()
+        if len(f) == 5 and f[0] == part_cls:
+            cx, cy, bw, bh = map(float, f[1:])
+            if iou(box, ((cx - bw / 2) * w, (cy - bh / 2) * h, (cx + bw / 2) * w, (cy + bh / 2) * h)) >= 0.9:
+                lines[n], hits = line.replace(part_cls, leak_cls, 1), hits + 1
+    if not hits:
+        raise ValueError(f"no class {part_cls} box at {box}")
+    return "".join(lines)
 
 
 def pad_box(b, frac, w, h):
@@ -126,11 +149,14 @@ def image_label_pairs(src: Path | None):
             print("skip, no label .txt:", img)
 
 
-def pick_frames(n: int = N_FRAMES, src: Path | None = None) -> list[dict]:
+def pick_frames(n: int = N_FRAMES, src: Path | None = None, exclude=()) -> list[dict]:
+    used = {f["image"] for p in exclude for f in json.loads(p.read_text(encoding="utf-8"))["frames"]}
     multi = CLS == "5812"  # pipes: many 003 boxes per image, pick one in the real-5812 size range
     lo, hi = size_range() if multi else (MIN_SIDE, 10 ** 9)  # size statistics always from fold_1 train
     cands = []
     for img, lab in image_label_pairs(src):
+        if str(img) in used:
+            continue
         cls = [l.split()[0] for l in lab.read_text().splitlines() if l.strip()]
         if LEAK_CLS in cls or (not multi and cls.count(PART_CLS) != 1):
             continue
@@ -142,7 +168,7 @@ def pick_frames(n: int = N_FRAMES, src: Path | None = None) -> list[dict]:
     if not cands:
         raise SystemExit(f"no usable image in {src or FOLD}: needs a clean class-{PART_CLS} box, no class-{LEAK_CLS} box")
     picked = random.Random(SEED).sample(cands, min(n, len(cands)))
-    variants = CORROSION_VARIANTS if multi else VARIANTS
+    variants = CORROSION_VARIANTS if multi else VARIANTS_4523 if CLS == "4523" else VARIANTS
     frames = []
     for i, (img, lab, boxes) in enumerate(picked):
         w, h = Image.open(img).size
@@ -228,12 +254,13 @@ def sheet(rows: list[list[tuple[Image.Image, str]]], path: Path, tile=240):
 
 # ---------------------------------------------------------------- stages
 
-def stage_masks(src: Path | None = None):
+def stage_masks(src: Path | None = None, n: int = N_FRAMES, methods=("P1", "P2"), exclude=()):
     source = str(src or FOLD)
     if (OUT / "frames.json").exists():  # never overwrite another input's frames: its results point at them
-        old = json.loads((OUT / "frames.json").read_text(encoding="utf-8")).get("source", str(FOLD))
-        if old != source:
-            raise SystemExit(f"{OUT} holds frames from {old}; pass --out <new folder> for {source}")
+        meta = json.loads((OUT / "frames.json").read_text(encoding="utf-8"))
+        old = meta.get("source", str(FOLD)), meta.get("n", N_FRAMES)
+        if old != (source, n):
+            raise SystemExit(f"{OUT} holds {old[1]} frames from {old[0]}; pass --out <new folder> for {n} from {source}")
     import torch
     from transformers import Sam2Model, Sam2Processor
     device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -241,10 +268,10 @@ def stage_masks(src: Path | None = None):
     model = Sam2Model.from_pretrained(SAM_ID).to(device).eval()
     (OUT / "auto_masks").mkdir(parents=True, exist_ok=True)
     pipe = CLS == "5812"
-    frames, kept = pick_frames(N_FRAMES * 3 if pipe else N_FRAMES, src), []  # 5812: spares replace empty masks
+    frames, kept = pick_frames(n * 3 if pipe else n, src, exclude), []  # 5812: spares replace empty masks
     rows = []
     for f in frames:
-        if len(kept) == N_FRAMES:
+        if len(kept) == n:
             break
         img = Image.open(f["image"]).convert("RGB")
         crop = img.crop(f["crop_box"])
@@ -259,7 +286,7 @@ def stage_masks(src: Path | None = None):
         kept.append(f)
         f["part_coverage"] = round(float(part.mean()), 3)
         masks = [("P1", part.astype(np.float32))]
-        if CLS != "5812":
+        if CLS != "5812" and "P2" in methods:  # P2 was rejected and can fail on some parts
             p2, shape = random_spot_mask(part, seed=SEED + f["id"])
             f["p2_coverage"], f["p2_shape"] = round(float(p2.mean()), 3), shape
             masks.append(("P2", p2))
@@ -271,7 +298,7 @@ def stage_masks(src: Path | None = None):
                      (overlay(crop, part), f"P1 whole part ({f['part_coverage']:.0%})")] +
                     ([(overlay(crop, p2), f"P2 {shape}")] if len(masks) == 2 else []))
     leak_src = LEAK_REPO / "synthleak" / "mask_generator.py"
-    meta = {"cls": CLS, "min_side": MIN_SIDE, "seed": SEED, "sam": SAM_ID, "fold_train": str(FOLD), "source": source,
+    meta = {"cls": CLS, "min_side": MIN_SIDE, "seed": SEED, "sam": SAM_ID, "fold_train": str(FOLD), "source": source, "n": n,
             "leak_shapes_sha256": hashlib.sha256(leak_src.read_bytes()).hexdigest(), "frames": kept}
     (OUT / "frames.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     sheet(rows, OUT / "preview_masks.png")
@@ -292,7 +319,9 @@ def padded(f, mask, pad):
 
 def stage_generate(model=None, methods=("P1", "P2"), variant=None, pad=None):
     """variant: same frames and masks, every frame gets this variant.
-    pad: wider crop around the same mask, see padded(). Output folder <model>_<variant>_pad<pad>."""
+    pad: wider crop around the same mask, see padded().
+    Paste step: color match that keeps the defect; leak classes also get a thinner soft edge and keep the leak
+    outside the outline (PROJECT_STATE 7h, 7t). Output folder <model>_<variant>_pad<pad>_<newpaste or restore>."""
     from defectgen.gemini_client import GeminiConfig, load_api_key
     from defectgen.pipeline import DefectJob, PipelinePaths, _adaptive_feather_sigma, run_defect_job
     from defectgen.prompts import CorrosionVariant, OilLeakVariant, PartType
@@ -303,20 +332,31 @@ def stage_generate(model=None, methods=("P1", "P2"), variant=None, pad=None):
     out = OUT  # default model keeps the original layout; another model gets its own folder
     if model:
         cfg.model, out = model, OUT / model
-    tag = "_".join(t for t in (variant, pad and f"pad{pad}") if t)
-    if tag:
-        out = out / tag if not model else OUT / f"{model}_{tag}"
+    # 5812 keeps the name "newpaste": its paste did not change, and a new name would pay for its images again
+    tag = "_".join(t for t in (variant, pad and f"pad{pad}", "newpaste" if CLS == "5812" else "restore") if t)
+    out = out / tag if not model else OUT / f"{model}_{tag}"
     paths = PipelinePaths(out)
-    results = []
+    # resume: an image that is already done is never paid for again. New prompt = new --out folder.
+    log = out / "results.json"
+    old = json.loads(log.read_text(encoding="utf-8")) if log.exists() else []
+    results = [r for r in old if r["ok"] and Path(r["final"]).exists()]
+    done = {(r["frame"], r["method"]) for r in results}
     for f in meta["frames"]:
         for method in methods:
+            if (f["id"], method) in done:
+                print(f"frame {f['id']} {method}: already done, skipped")
+                continue
             mask = np.asarray(Image.open(f[f"{method}_mask"]), np.float32) / 255.0
             box, sigma = f["crop_box"], None
+            if CLS != "5812":
+                sigma = max(1.5, min(mask.shape) * LEAK_EDGE)
             if pad:  # wide crop, but feather sigma of the original crop so rust stays in the 003 box
-                sigma = _adaptive_feather_sigma(box[2] - box[0], box[3] - box[1])
+                if CLS == "5812":
+                    sigma = _adaptive_feather_sigma(box[2] - box[0], box[3] - box[1])
                 box, mask = padded(f, mask, pad)
             job = DefectJob(image_path=f["image"], segment_bbox=tuple(box), segment_index=f["id"],
-                            feather_sigma=sigma,
+                            feather_sigma=sigma, linear_color=True,
+                            restore_box=None if CLS == "5812" else tuple(f["part_box"]),
                             variant=Variant(variant or f["variant"]), part_type=PartType(PART_TYPE),
                             seed=SEED, variant_idx={"P1": 1, "P2": 2}[method], custom_mask=mask)
             print(f"[{len(results)+1}/{len(methods)*len(meta['frames'])}] frame {f['id']} {method}: waiting for Gemini "
@@ -328,7 +368,7 @@ def stage_generate(model=None, methods=("P1", "P2"), variant=None, pad=None):
             except Exception as e:  # noqa: BLE001  keep going; one failed call must not lose the batch
                 results.append({"frame": f["id"], "method": method, "error": repr(e), "ok": False})
                 print("FAILED", f["id"], method, e)
-            (out / "results.json").write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
+            log.write_text(json.dumps(results, indent=2, ensure_ascii=False), encoding="utf-8")
     print(sum(r["ok"] for r in results), "ok of", len(results))
 
 
@@ -377,14 +417,41 @@ def stage_compare(models):
         sheet(rows[k:k + 5], OUT / models[-1] / f"compare_{k // 5 + 1}.png", tile=300)
 
 
+def stage_labels(model, dest: Path):
+    """Copy the images of one result folder that are not in rejected.json, with their YOLO labels, to dest/."""
+    res = OUT / model
+    rej = res / "rejected.json"
+    rejected = set(json.loads(rej.read_text())) if rej.exists() else set()
+    meta = json.loads((OUT / "frames.json").read_text(encoding="utf-8"))
+    assert meta.get("cls", "4553") == CLS, f"{OUT} holds frames of class {meta.get('cls')}, not {CLS}"
+    frames = {f["id"]: f for f in meta["frames"]}
+    for d in ("images", "labels"):
+        (dest / d).mkdir(parents=True, exist_ok=True)
+    n = 0
+    for r in json.loads((res / "results.json").read_text(encoding="utf-8")):
+        if not r["ok"] or r["frame"] in rejected:
+            continue
+        f, img = frames[r["frame"]], Path(r["final"])
+        text = Path(f["label"]).read_bytes().decode("utf-8")
+        new = relabel(text, PART_CLS, LEAK_CLS, f["part_box"], *f["size"])
+        (dest / "labels" / f"{img.stem}.txt").write_bytes(new.encode("utf-8"))
+        shutil.copy2(img, dest / "images" / img.name)
+        n += 1
+    print(f"{n} labelled images, {len(rejected)} rejected -> {dest}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("stage", choices=["masks", "generate", "review", "compare"])
+    ap.add_argument("stage", choices=["masks", "generate", "review", "compare", "labels"])
     ap.add_argument("--model", help="Gemini model; non-default output goes to output_pilot/<model>/")
     ap.add_argument("--methods", default="P1,P2")
     ap.add_argument("--cls", default="4553", choices=sorted(CLASSES))
     ap.add_argument("--variant", help="generate: override every frame's variant (own output folder)")
     ap.add_argument("--pad", type=float, help="generate: crop = part box + PAD per side, same mask (seam fix)")
+    ap.add_argument("--n", type=int, default=N_FRAMES, help="masks: how many images to pick")
+    ap.add_argument("--dest", type=Path, default=REPO / "output_training", help="labels: where images/ and labels/ go")
+    ap.add_argument("--exclude", type=Path, nargs="*", default=[],
+                    help="masks: frames.json of earlier batches, their photos are not used again")
     ap.add_argument("--images", type=Path, help="masks: one image or a folder (YOLO .txt labels needed); "
                                                 "default fold_1 train")
     ap.add_argument("--out", type=Path, help="output folder for every stage; default output_pilot_<cls>")
@@ -393,9 +460,11 @@ if __name__ == "__main__":
     PART_CLS, LEAK_CLS, PART_TYPE, OUT, MIN_SIDE = CLASSES[CLS]
     OUT = a.out or OUT
     if a.stage == "masks":
-        stage_masks(a.images)
+        stage_masks(a.images, a.n, tuple(a.methods.split(",")), a.exclude)
     elif a.stage == "generate":
         stage_generate(a.model, tuple(a.methods.split(",")), a.variant, a.pad)
+    elif a.stage == "labels":
+        stage_labels(a.model, a.dest)
     elif a.stage == "compare":
         stage_compare(a.model)
     else:

@@ -28,9 +28,11 @@ is implied by the part.
 Pipe-corrosion behaviour is FROZEN — for (EXHAUST_PIPE, CORROSION) jobs the
 image-generation pipeline is byte-identical to v7. Only label JSON gains
 two new metadata fields (`defect_type`, etc.); image bytes are untouched.
-Exception, opt-in only (2026-12-02): DefectJob.feather_sigma overrides the
-pipe feather sigma; default None keeps v7 bytes. Why / how / revert: see
-_feather_painted_mask.
+Exceptions, opt-in only, defaults keep v7 bytes: DefectJob.feather_sigma
+(2026-12-02) overrides the feather sigma, see _feather_painted_mask;
+DefectJob.linear_color (2026-12-03) changes the color match, see
+compositor._match_linear; DefectJob.restore_box (2026-12-03) keeps the leak
+outside the outline, see _restored_alpha. All say why / how / revert.
 """
 
 from __future__ import annotations
@@ -44,7 +46,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from .compositor import composite, paste_back
+from .compositor import composite, match_colors, paste_back, unedited_pixels
 from .gemini_client import GeminiConfig, call_gemini
 from .mask_generator import generate_corrosion_mask
 from .prompts import (PART_DEFECT_CODES, PART_DEFECT_TYPE, PART_LABEL_CODES,
@@ -53,6 +55,9 @@ from .prompts import (PART_DEFECT_CODES, PART_DEFECT_TYPE, PART_LABEL_CODES,
                        load_prompts)
 
 log = logging.getLogger(__name__)
+
+# 99.9th percentile of darkening where Gemini drew no leak, 10 control images (PROJECT_STATE.md 7t)
+LEAK_DARKER = 13
 
 
 # ---------------------------------------------------------------------------
@@ -83,9 +88,14 @@ class DefectJob:
     # When supplied, the pipeline uses this verbatim instead of generating a
     # procedural elliptical mask. Not serialised in to_dict (numpy array).
     custom_mask: np.ndarray | None = None
-    # Optional override of the EXHAUST-PIPE feather sigma (px). None = frozen v7 behaviour
-    # (sigma = 15% of the crop's short side). Added 2026-12-02, see _feather_painted_mask.
+    # Optional override of the feather sigma (px). None = frozen v7 behaviour (sigma = 15% of the
+    # crop's short side). Added 2026-12-02, see _feather_painted_mask; all parts since 2026-12-03.
     feather_sigma: float | None = None
+    # Opt-in color match that ignores the painted defect (2026-12-03). See compositor._match_linear.
+    linear_color: bool = False
+    # Opt-in, oil leaks only: keep the leak Gemini drew outside the outline, inside this box
+    # (full-image coords, the future label box). See _restored_alpha (2026-12-03).
+    restore_box: tuple[int, int, int, int] | None = None
 
     @property
     def defect_type(self) -> DefectType:
@@ -97,6 +107,10 @@ class DefectJob:
         d = {k: v for k, v in asdict(self).items() if k != "custom_mask"}
         if self.feather_sigma is None:  # keep default label JSON identical to before 2026-12-02
             del d["feather_sigma"]
+        if not self.linear_color:  # same, before 2026-12-03
+            del d["linear_color"]
+        if self.restore_box is None:
+            del d["restore_box"]
         d["variant"] = self.variant.value
         d["part_type"] = self.part_type.value
         d["defect_type"] = self.defect_type.value
@@ -284,10 +298,11 @@ def run_defect_job(
         # (muffler, final-drive, anything added later) uses inward-only
         # feathering to prevent Gemini-edited background from bleeding past
         # the painted boundary on large irregular crops.
+        outline = mask
         if job.part_type == PartType.EXHAUST_PIPE:
             mask = _feather_painted_mask(mask, crop_w, crop_h, sigma=job.feather_sigma)
         else:
-            mask = _feather_painted_mask_inward(mask, crop_w, crop_h)
+            mask = _feather_painted_mask_inward(mask, crop_w, crop_h, sigma=job.feather_sigma)
         log.info("[%s] using hand-painted mask (coverage=%.1f%%, feather=%.1fpx)",
                  stem, (mask > 0.05).mean() * 100,
                  job.feather_sigma or _adaptive_feather_sigma(crop_w, crop_h))
@@ -298,6 +313,8 @@ def run_defect_job(
             edge_softness=_adaptive_feather_sigma(crop_w, crop_h),
             coverage=job.coverage,
         )
+        outline = mask
+    fit = unedited_pixels(outline) if job.linear_color else None  # raises before the paid Gemini call
     mask_path = paths.masks / f"{stem}_mask.png"
     Image.fromarray((mask * 255).astype(np.uint8)).save(mask_path)
 
@@ -333,7 +350,15 @@ def run_defect_job(
 
     # 6. Mask composite — Gemini's pixels inside mask, original pixels outside.
     #    final = gemini * mask + original * (1 - mask)
-    composited_crop = composite(crop, gemini_out, mask)
+    if job.restore_box is not None:
+        bx1, by1, bx2, by2 = job.restore_box
+        box = np.zeros((crop_h, crop_w), bool)
+        box[max(0, by1 - y1):by2 - y1, max(0, bx1 - x1):bx2 - x1] = True
+        matched = match_colors(crop, gemini_out, fit)
+        mask = np.maximum(mask, _restored_alpha(np.asarray(crop, np.float32), matched, outline > 0.5, box))
+        Image.fromarray((mask * 255).astype(np.uint8)).save(mask_path)
+    composited_crop = composite(crop, gemini_out, mask, fit,
+                                trimmed=job.part_type == PartType.EXHAUST_PIPE)
 
     # 7. Paste back into the full UVSS frame
     final_full = paste_back(full_img, composited_crop, job.segment_bbox)
@@ -419,13 +444,13 @@ def _feather_painted_mask(
         so every existing caller is byte-identical (proved with a mocked-
         Gemini run: mask, final JPG and label JSON hashes unchanged).
         Callers opt in via DefectJob.feather_sigma (only
-        tools/auto_mask_pilot.py --pad uses it).
+        tools/auto_mask_pilot.py uses it).
       REVERT (search "feather_sigma" / "2026-12-02" in this file): remove the
         `sigma` parameter here and restore the plain
         `sigma = _adaptive_feather_sigma(crop_w, crop_h)` line; remove the
         DefectJob.feather_sigma field, the 2 lines in to_dict, the
         `sigma=job.feather_sigma` argument and `job.feather_sigma or` in the
-        log call in run_defect_job, and the 3-line note in the module
+        log call in run_defect_job, and the feather_sigma note in the module
         docstring. Then in tools/auto_mask_pilot.py remove `feather_sigma=`
         and the `sigma` lines in stage_generate.
     """
@@ -443,7 +468,7 @@ def _feather_painted_mask(
 
 
 def _feather_painted_mask_inward(
-    mask: np.ndarray, crop_w: int, crop_h: int,
+    mask: np.ndarray, crop_w: int, crop_h: int, sigma: float | None = None,
 ) -> np.ndarray:
     """Inward-only feather for muffler crops.
 
@@ -464,8 +489,13 @@ def _feather_painted_mask_inward(
       3. Shift the 0.5 contour to 0: clip(2*(blur - 0.5), 0, 1). Now alpha
          is exactly 0 at the boundary and ramps up inward only.
       4. Renormalise peak to 0.95.
+
+    CHANGE 2026-12-03 (owner Bek approved): optional `sigma`, None = as before.
+      WHY: leaks often start at the part's edge, and the wide default fade
+        erased them. Numbers: PROJECT_STATE.md 7h. REVERT: see _match_linear.
     """
-    sigma = _adaptive_feather_sigma(crop_w, crop_h)
+    if sigma is None:
+        sigma = _adaptive_feather_sigma(crop_w, crop_h)
     if sigma <= 0:
         return mask
     from PIL import ImageFilter
@@ -476,6 +506,31 @@ def _feather_painted_mask_inward(
     if inward.max() > 0:
         inward = inward / inward.max() * 0.95
     return inward
+
+
+def _restored_alpha(
+    clean: np.ndarray, matched: np.ndarray, outline: np.ndarray, box: np.ndarray,
+) -> np.ndarray:
+    """Paste strength for the whole leak Gemini drew, also where it leaves the part outline.
+
+    Added 2026-12-03 (owner Bek approved).
+      WHY: the outline can miss a piece of the part, and the leak there was cut off. On
+        4553 f08 only 25% of the leak's darkness was left. Numbers: PROJECT_STATE.md 7q, 7t.
+      HOW: leak = darker than the clean crop by more than LEAK_DARKER, inside `box`, and
+        connected to leak inside the outline. Grow it a little, then soft edge.
+      REVERT: delete this function, LEAK_DARKER, DefectJob.restore_box and its lines in to_dict and
+        run_defect_job, and `restore_box=` in tools/auto_mask_pilot.py.
+    """
+    from scipy import ndimage as ndi  # not needed by the GUI
+    h, w = outline.shape
+    darker = ndi.gaussian_filter((clean - matched).mean(2), 2) > LEAK_DARKER
+    leak = ndi.binary_opening(darker, iterations=2) & box
+    blobs, _ = ndi.label(leak)
+    touching = np.unique(blobs[outline & leak])
+    # shortcut: 2% soft edge and 1.5x growth are choices, not measured; revisit if edges look wrong.
+    sigma = max(2.0, min(h, w) * 0.02)
+    grown = ndi.binary_dilation(np.isin(blobs, touching), iterations=round(1.5 * sigma)) & box
+    return _feather_painted_mask_inward(grown.astype(np.float32), w, h, sigma=sigma)
 
 
 def _prepare_mask(

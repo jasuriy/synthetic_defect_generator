@@ -34,5 +34,7 @@ output/*
 
 # Pilot outputs, review sheets and graph cache (generated, large)
 output_pilot*/
-label_check_5812/
+output_batch*/
+output_training/
+label_check_*/
 graphify-out/
