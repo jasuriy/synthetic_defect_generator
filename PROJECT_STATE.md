@@ -535,6 +535,30 @@ images were first checked to be in *_restore, pixel for pixel), Claude rejects b
   PROJECT_STATE ("5812 ADDED on top of 003"): that counted part boxes anywhere on the image. Owner to correct it there.
 - `labels` stage, relabel(), tests/test_relabel.py (written first, failed first).
 
+## 7w. Training prepared, 2026-12-03 (not started)
+
+part_detection repo, nothing committed there: tools/add_synthetic.py builds dataset/cv3/fold_1_synth (3452 train images, valid and
+test real only), train_rfdetr.py has --dataset, the four commands and the rule are in TRAINING_COMMANDS.md section 6.
+One-epoch smoke test passed (0.234 h, peak GPU 5.84 GB). Correction to 7v: item D15 there already says the "5812 is added on
+top of 003" rule does not hold; D3 and section 2b still say the opposite.
+
+## 7x. First training comparison, seed 0 only, 2026-12-04 (preliminary)
+
+Owner stopped runs 3 and 4 on 2026-12-04 (to be done later). real_e40_s1 stopped at about 3 epochs, synth_e40_s1 never started.
+The agreed rule needs two seeds per side, so it cannot be applied yet. Test: 1679 real images, last_ema.pth, AP50-95.
+CI = 95% paired bootstrap over test images (1000 draws, script deleted); it does not include seed-to-seed noise.
+
+| class | test boxes | real only | real + synth | diff | 95% CI |
+|---|---|---|---|---|---|
+| 4553 | 44 | 0.356 | 0.297 | -0.059 | -0.145 to +0.022 |
+| 4523 | 73 | 0.428 | 0.436 | +0.008 | -0.067 to +0.081 |
+| 5812 | 30 | 0.058 | 0.100 | +0.042 | -0.026 to +0.105 |
+| M1 (14 classes) | - | 0.5681 | 0.5699 | +0.0018 | not computed |
+
+All three intervals contain 0: no effect shown, in either direction. Validation (10/14/5 boxes) gave the opposite signs
+for all three classes, so validation must not be used to judge them.
+The launcher could not write synth_test_status.log after the first line (my leftover tail -f held it open; stopping that freed the file); the runs themselves were fine.
+
 ## 8. Deferred (noticed, out of scope)
 
 - All leak prompts say drips run "downward under gravity". In a bottom-up UVSS view gravity

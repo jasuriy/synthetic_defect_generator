@@ -12,7 +12,7 @@ Gemini draw a defect on them, and use the result as extra training images.
 | 4553 | final drive oil leak | 007 final drive | 79 |
 | 4523 | transmission oil leak | 002 transmission | 128 |
 
-**Status, 2026-12-03:** steps 1-7 work. Step 8 is not done yet. Do not generate in bulk before
+**Status, 2026-12-04:** steps 1-7 work. Step 8 is half done (one seed per side, no clear effect, PROJECT_STATE 7x). Do not generate in bulk before
 reading "Known problems" at the end.
 
 ## Step 1. Set up once
@@ -139,7 +139,7 @@ If you reject an image later, delete its two files there by hand. Self-check: `p
 
 Leave out a 5812 image if another pipe box covers more than 3% of the new box. Real labels never do (PROJECT_STATE 7v).
 
-## Step 8. Not done yet
+## Step 8. Half done (see status above)
 
 | Step | What is needed |
 |---|---|
