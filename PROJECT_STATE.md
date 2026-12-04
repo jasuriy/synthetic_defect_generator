@@ -546,7 +546,7 @@ top of 003" rule does not hold; D3 and section 2b still say the opposite.
 
 Owner stopped runs 3 and 4 on 2026-12-04 (to be done later). real_e40_s1 stopped at about 3 epochs, synth_e40_s1 never started.
 The agreed rule needs two seeds per side, so it cannot be applied yet. Test: 1679 real images, last_ema.pth, AP50-95.
-CI = 95% paired bootstrap over test images (1000 draws, script deleted); it does not include seed-to-seed noise.
+CI = 95% paired bootstrap over test images (1000 draws); it does not include seed-to-seed noise.
 
 | class | test boxes | real only | real + synth | diff | 95% CI |
 |---|---|---|---|---|---|
@@ -558,6 +558,9 @@ CI = 95% paired bootstrap over test images (1000 draws, script deleted); it does
 All three intervals contain 0: no effect shown, in either direction. Validation (10/14/5 boxes) gave the opposite signs
 for all three classes, so validation must not be used to judge them.
 The launcher could not write synth_test_status.log after the first line (my leftover tail -f held it open; stopping that freed the file); the runs themselves were fine.
+
+Full tables, scoring method and how to add later runs: docs/SYNTHETIC_TRAINING_RESULTS.md. Slides: part_detection
+reports/synth_results_deck/Synthetic_Data_Results.pptx.
 
 ## 8. Deferred (noticed, out of scope)
 
