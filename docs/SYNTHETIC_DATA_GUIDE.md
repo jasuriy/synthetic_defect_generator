@@ -145,6 +145,9 @@ Leave out a 5812 image if another pipe box covers more than 3% of the new box. R
 |---|---|
 | 8. Retrain | fold_1 train only, real validation and test images, at least 2 seeds, compare with the real-only score |
 
+Second round (2026-12-04): 281 more labelled images in `output_training_round2`; dataset `fold_1_synth2` in
+part_detection (TRAINING_COMMANDS.md section 7). Keep each round in its own `--dest` folder, so earlier results stay reproducible.
+
 Synthetic images made from fold_1 train may be used in fold_1 only. Those photos are test photos in
 other folds.
 

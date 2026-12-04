@@ -562,6 +562,21 @@ The launcher could not write synth_test_status.log after the first line (my left
 Full tables, scoring method and how to add later runs: docs/SYNTHETIC_TRAINING_RESULTS.md. Slides: part_detection
 reports/synth_results_deck/Synthetic_Data_Results.pptx.
 
+## 7y. 100 more per class, 2026-12-04 (made, labelled, training prepared, not started)
+
+Two batches of 50 per class: output_batch50b_* and output_batch50c_*. Photos: fold_1 train only, none used before
+(50c excludes pilot50, batch100 and 50b; checked: 0 reused, 0 in valid/test). 50b stopped once at 5812 on HTTP 402
+(Gemini credit); the owner added credit and the same command finished the rest. All 300 are 6000x2048.
+Rejected (rejected.json; "faint" = Claude's eye, overlap = measured, limit 3%):
+- 4553: 50b f18 (leak on another part); 50c f36 (faint).
+- 4523: 50b f00 f07 f08 f33 (faint), f39 (redrawn metal); 50c f33 f38 (faint).
+- 5812: 50b f14 (overlap 10.7%), f33 f41 (faint); 50c f20 f22 f25 f26 (overlap 5.6, 4.4, 3.3, 13.8%), f15 f38 f47 (faint).
+Borderline but kept: 4553 50b f12, 50c f00 f06; 4523 50b f03 f43; 5812 50b f12 f35.
+Labelled: output_training_round2 = 281 images (4553 98, 4523 93, 5812 90), each label exactly one defect box.
+output_training (the old 429) is unchanged, so Result 1 stays reproducible.
+part_detection: dataset/cv3/fold_1_synth2 = fold 1 + 429 + 281 in train (3733). Owner chose 3 runs (real_e40_s1,
+synth2_e40_s0, synth2_e40_s1; about 23 h) and starts them himself: TRAINING_COMMANDS.md section 7, runs/run_synth2.ps1.
+
 ## 8. Deferred (noticed, out of scope)
 
 - All leak prompts say drips run "downward under gravity". In a bottom-up UVSS view gravity
