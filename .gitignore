@@ -31,3 +31,8 @@ input/*
 !input/.gitkeep
 output/*
 !output/.gitkeep
+
+# Generated images (large): all in synthetic_data/, only its README map is tracked
+synthetic_data/*
+!synthetic_data/README.md
+graphify-out/

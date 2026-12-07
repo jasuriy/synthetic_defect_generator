@@ -7,6 +7,8 @@ label JSON for training defect-detection models.
 
 Forked from [`synthetic_corrosion_generator`](https://github.com/jasuriy/synthetic_corrosion_generator) `v7` and extended to support multiple defect families.
 
+**Making synthetic images automatically (no hand painting)? Follow [docs/SYNTHETIC_DATA_GUIDE.md](docs/SYNTHETIC_DATA_GUIDE.md).**
+
 ## Supported parts and defect classes
 
 | Part | Korean | Defect family | Defect class | Variants |

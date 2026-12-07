@@ -69,12 +69,14 @@ class PartType(str, Enum):
     EXHAUST_PIPE = "exhaust_pipe"   # 배기관, class 5812, label code "003"
     MUFFLER = "muffler"             # 소음기, class 5822, label code "004"
     FINAL_DRIVE = "final_drive"     # 종감속기, class 4553, label code "007"
+    TRANSMISSION = "transmission"   # 변속기, class 4523, label code "002"
 
 
 PART_LABELS = {
     PartType.EXHAUST_PIPE: "Exhaust pipe (배기관)",
     PartType.MUFFLER:      "Muffler (소음기)",
     PartType.FINAL_DRIVE:  "Final drive (종감속기)",
+    PartType.TRANSMISSION: "Transmission (변속기)",
 }
 
 # Defect-class code stamped into the output label JSON. Downstream training
@@ -83,6 +85,7 @@ PART_DEFECT_CODES = {
     PartType.EXHAUST_PIPE: 5812,
     PartType.MUFFLER:      5822,
     PartType.FINAL_DRIVE:  4553,
+    PartType.TRANSMISSION: 4523,
 }
 
 # Label-file (LabelMe / YOLO) class code for the part type itself.
@@ -90,6 +93,7 @@ PART_LABEL_CODES = {
     PartType.EXHAUST_PIPE: "003",
     PartType.MUFFLER:      "004",
     PartType.FINAL_DRIVE:  "007",
+    PartType.TRANSMISSION: "002",
 }
 
 # Short tag used in output file stems.
@@ -97,6 +101,7 @@ PART_STEM_TAGS = {
     PartType.EXHAUST_PIPE: "exh",
     PartType.MUFFLER:      "mfl",
     PartType.FINAL_DRIVE:  "fd",
+    PartType.TRANSMISSION: "tm",
 }
 
 # Singular noun used in the few-shot preamble and prompts.
@@ -104,12 +109,14 @@ PART_NOUN = {
     PartType.EXHAUST_PIPE: "exhaust pipe",
     PartType.MUFFLER:      "exhaust muffler (silencer can)",
     PartType.FINAL_DRIVE:  "final-drive housing (differential / final-reduction gear case)",
+    PartType.TRANSMISSION: "automatic transmission (oil pan and case, seen from below)",
 }
 
 PART_NOUN_PLURAL = {
     PartType.EXHAUST_PIPE: "exhaust pipes",
     PartType.MUFFLER:      "exhaust mufflers (silencer cans)",
     PartType.FINAL_DRIVE:  "final-drive housings (differentials / final-reduction gear cases)",
+    PartType.TRANSMISSION: "automatic transmissions (oil pans and cases, seen from below)",
 }
 
 
@@ -122,6 +129,7 @@ PART_DEFECT_TYPE: dict[PartType, DefectType] = {
     PartType.EXHAUST_PIPE: DefectType.CORROSION,
     PartType.MUFFLER:      DefectType.CORROSION,
     PartType.FINAL_DRIVE:  DefectType.OIL_LEAK,
+    PartType.TRANSMISSION: DefectType.OIL_LEAK,
 }
 
 

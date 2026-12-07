@@ -33,7 +33,7 @@ Why histogram matching is necessary:
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 
 def _to_array(img: Image.Image) -> np.ndarray:
@@ -86,10 +86,85 @@ def _match_histograms(source: np.ndarray, target: np.ndarray) -> np.ndarray:
     return np.clip(matched, 0.0, 255.0).astype(np.float32)
 
 
+def unedited_pixels(outline: np.ndarray) -> np.ndarray:
+    """Pixels clearly outside the part outline (4 px margin), as (H, W) bool. Input for _match_linear."""
+    binary = Image.fromarray(((outline > 0.5) * 255).astype(np.uint8))
+    outside = np.asarray(binary.filter(ImageFilter.MaxFilter(9))) <= 127
+    # shortcut: 5% is a guess, the 30 test crops had 17% or more; revisit if this ever fires.
+    if outside.mean() < 0.05:
+        raise ValueError("linear_color needs at least 5% of the crop outside the mask; use a wider crop")
+    return outside
+
+
+def _match_linear(source: np.ndarray, target: np.ndarray, fit: np.ndarray) -> np.ndarray:
+    """Opt-in color match: per-channel gain + offset, fitted on the unedited pixels only.
+
+    Added 2026-12-03 (owner Bek approved).
+      WHY: _match_histograms also looks at the painted defect. A new dark oil
+        stain makes the crop darker than the clean one, so the matching
+        brightens it back and the stain fades. Numbers: PROJECT_STATE.md 7h.
+      HOW: fit target = gain * source + offset where `fit` is True, drop the
+        worst 20% of pixels once (Gemini sometimes edits there too), refit,
+        then apply to the whole crop. Off unless DefectJob.linear_color=True.
+      REVERT (search "linear_color" / "2026-12-03"): delete this function,
+        unedited_pixels, the ImageFilter import and the `fit` argument of
+        composite(); in pipeline.py delete the DefectJob.linear_color field,
+        its lines in to_dict, the `fit` and `outline` lines in run_defect_job,
+        `unedited_pixels` in the import, and the
+        `sigma` argument of _feather_painted_mask_inward; in
+        tools/auto_mask_pilot.py delete what uses them.
+    """
+    out = np.empty_like(source)
+    for c in range(3):
+        x, y = source[..., c][fit], target[..., c][fit]
+        gain, offset = np.polyfit(x, y, 1)
+        residual = np.abs(y - (gain * x + offset))
+        keep = residual <= np.percentile(residual, 80)
+        gain, offset = np.polyfit(x[keep], y[keep], 1)
+        out[..., c] = gain * source[..., c] + offset
+    return np.clip(out, 0.0, 255.0)
+
+
+def _match_linear_trimmed(source: np.ndarray, target: np.ndarray, fit: np.ndarray) -> np.ndarray:
+    """_match_linear for the exhaust pipe (2026-12-03, owner Bek approved).
+
+    WHY: Gemini rusts the whole pipe, also outside the outline, so up to 21% of
+      the `fit` pixels are not clean and _match_linear turned some pipes grey.
+      Numbers: PROJECT_STATE.md 7i and 7l. HOW: start from a plain brightness
+      shift, keep the best half of the pixels, refit gain + offset, 5 times.
+    REVERT: delete this function and the `trimmed` argument of composite().
+    """
+    x, y = source[fit], target[fit]
+    gain, offset = np.ones(3), np.median(y - x, axis=0)
+    for _ in range(5):
+        residual = np.abs(y - (gain * x + offset)).max(axis=1)
+        keep = residual <= np.median(residual)
+        for c in range(3):
+            gain[c], offset[c] = np.polyfit(x[keep, c], y[keep, c], 1)
+    return np.clip(gain * source + offset, 0.0, 255.0)
+
+
+def match_colors(
+    clean_crop: Image.Image,
+    gemini_output: Image.Image,
+    fit: np.ndarray | None = None,
+    trimmed: bool = False,
+) -> np.ndarray:
+    """Gemini's image at crop size, in the UVSS color domain. See composite() for `fit` and `trimmed`."""
+    clean_arr = _to_array(clean_crop)
+    gemini_arr = _to_array(gemini_output.resize(clean_crop.size, Image.LANCZOS))
+    if fit is None:
+        return _match_histograms(gemini_arr, clean_arr)
+    match = _match_linear_trimmed if trimmed else _match_linear
+    return match(gemini_arr, clean_arr, fit)
+
+
 def composite(
     clean_crop: Image.Image,
     gemini_output: Image.Image,
     mask: np.ndarray,
+    fit: np.ndarray | None = None,
+    trimmed: bool = False,
 ) -> Image.Image:
     """Blend Gemini's edited pipe with the original using the mask.
 
@@ -97,6 +172,8 @@ def composite(
       1. Resize Gemini's output to crop dimensions (LANCZOS).
       2. Histogram-match Gemini's output to the clean crop's color distribution
          so both are in the same UVSS scanner color domain.
+         If `fit` (unedited pixels) is given: _match_linear instead, or
+         _match_linear_trimmed with trimmed=True.
       3. final = matched_gemini * mask + clean * (1 - mask)
 
     Outside the mask: original pixels, byte-for-byte unchanged.
@@ -105,8 +182,6 @@ def composite(
     """
     crop_w, crop_h = clean_crop.size
 
-    gemini_resized = gemini_output.resize((crop_w, crop_h), Image.LANCZOS)
-
     mh, mw = mask.shape
     if (mw, mh) != (crop_w, crop_h):
         mask_img = Image.fromarray((np.clip(mask, 0, 1) * 255).astype(np.uint8))
@@ -114,10 +189,7 @@ def composite(
         mask = np.asarray(mask_img, dtype=np.float32) / 255.0
 
     clean_arr = _to_array(clean_crop)
-    gemini_arr = _to_array(gemini_resized)
-
-    # Domain alignment: map Gemini's natural-photo distribution → UVSS domain.
-    gemini_matched = _match_histograms(gemini_arr, clean_arr)
+    gemini_matched = match_colors(clean_crop, gemini_output, fit, trimmed)
 
     alpha = np.clip(mask, 0.0, 1.0)[..., None]
     blended = gemini_matched * alpha + clean_arr * (1.0 - alpha)
