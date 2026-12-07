@@ -32,9 +32,7 @@ input/*
 output/*
 !output/.gitkeep
 
-# Pilot outputs, review sheets and graph cache (generated, large)
-output_pilot*/
-output_batch*/
-output_training*/
-label_check_*/
+# Generated images (large): all in synthetic_data/, only its README map is tracked
+synthetic_data/*
+!synthetic_data/README.md
 graphify-out/

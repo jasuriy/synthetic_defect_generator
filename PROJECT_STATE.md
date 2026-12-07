@@ -577,6 +577,15 @@ output_training (the old 429) is unchanged, so Result 1 stays reproducible.
 part_detection: dataset/cv3/fold_1_synth2 = fold 1 + 429 + 281 in train (3733). Owner chose 3 runs (real_e40_s1,
 synth2_e40_s0, synth2_e40_s1; about 23 h) and starts them himself: TRAINING_COMMANDS.md section 7, runs/run_synth2.ps1.
 
+2026-12-07 folder cleanup (owner's request): every generated folder moved into `synthetic_data/` (map in
+`synthetic_data/README.md`). output_training -> training_set/round1_429, output_training_round2 ->
+training_set/round2_281, output_<batch>_<code> -> generation_steps/<code>_<name>/<batch>, label_check_<code> ->
+label_check/<code>. Older entries above use the old names. The 710 `final/` images that are in training were
+replaced by hard links to the training_set files (same md5 checked first), and 30 review sheets plus 12 empty logs/
+folders were deleted: D: free space 397031 -> 398407 MB [V df]. fold_1_synth2 train still has 3733 images, and its
+files are the same files (3 links each) [V]. Measured: round1 = pilot50 + batch100, round2 = batch50b + batch50c.
+Defaults of auto_mask_pilot.py (--out, --dest) and label_check.py now point into synthetic_data/.
+
 ## 8. Deferred (noticed, out of scope)
 
 - All leak prompts say drips run "downward under gravity". In a bottom-up UVSS view gravity

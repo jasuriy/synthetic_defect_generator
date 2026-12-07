@@ -35,7 +35,7 @@ On Windows set `PYTHONIOENCODING=utf-8` first, because some file names are Korea
 python tools/label_check.py --code 4523 --splits train
 ```
 
-Writes `label_check_4523/sheet_XX.png` and `index.csv`. Look at every sheet and write down what real
+Writes `synthetic_data/label_check/4523/sheet_XX.png` and `index.csv`. Look at every sheet and write down what real
 defects look like and which labels look wrong.
 
 - Use `--splits train`. If you design prompts from test images, the final score is no longer fair.
@@ -61,6 +61,8 @@ All prompts are in `prompts.json`: defect type -> part -> variant. Each image us
 python tools/auto_mask_pilot.py masks --cls 5812 --n 50 --methods P1 --out D:/some/out
 ```
 
+Put `--out` in `synthetic_data/generation_steps/<code>_<name>/<batch name>`, for example
+`synthetic_data/generation_steps/5812_exhaust_corrosion/batch200`.
 Add `--images D:/some/folder` to use your own photos. Each needs a YOLO `.txt` label next to it or in
 a sibling `labels/` folder. The default is fold_1 train.
 
@@ -133,7 +135,7 @@ python tools/auto_mask_pilot.py labels --cls 4553 --out D:/some/out --model gemi
 ```
 
 `--model` is the result folder name. Run it once per result folder. It copies every image that is not in `rejected.json`,
-with its label, to `output_training/images` and `output_training/labels` (change with `--dest`). The label is the original
+with its label, to `<dest>/images` and `<dest>/labels`. Pass `--dest synthetic_data/training_set/roundN_<count>`. The label is the original
 one; only the class of the edited box changes: 5812 = 9, 4523 = 8, 4553 = 13. The clean part box is replaced, not kept.
 If you reject an image later, delete its two files there by hand. Self-check: `python tests/test_relabel.py`.
 
@@ -145,8 +147,9 @@ Leave out a 5812 image if another pipe box covers more than 3% of the new box. R
 |---|---|
 | 8. Retrain | fold_1 train only, real validation and test images, at least 2 seeds, compare with the real-only score |
 
-Second round (2026-12-04): 281 more labelled images in `output_training_round2`; dataset `fold_1_synth2` in
-part_detection (TRAINING_COMMANDS.md section 7). Keep each round in its own `--dest` folder, so earlier results stay reproducible.
+Second round (2026-12-04): 281 more labelled images; dataset `fold_1_synth2` in part_detection
+(TRAINING_COMMANDS.md section 7). Keep each round in its own `--dest` folder, so earlier results stay reproducible.
+Where every image is (training rounds, generation steps): `synthetic_data/README.md`.
 
 Synthetic images made from fold_1 train may be used in fold_1 only. Those photos are test photos in
 other folds.

@@ -1,7 +1,7 @@
 """Review sheets of every real box of one class in part_detection cv3 fold_1.
 
 Each tile: top = whole frame, this box yellow, other boxes of the class red; bottom = zoom with all labels.
-Output: label_check_<code>/sheet_XX.png + index.csv (tile number -> file, box, which part box covers it).
+Output: synthetic_data/label_check/<code>/sheet_XX.png + index.csv (tile number -> file, box, which part box covers it).
 Read-only on the dataset. Run: python tools/label_check.py --code 5812
 To choose prompts or variants use --splits train: the test split must stay unseen.
 """
@@ -59,8 +59,8 @@ def tile(img, boxes, me, font):
 
 
 def main(code, splits):
-    cls, out = CODES.index(code), Path(__file__).resolve().parents[1] / f"label_check_{code}"
-    out.mkdir(exist_ok=True)
+    cls, out = CODES.index(code), Path(__file__).resolve().parents[1] / "synthetic_data" / "label_check" / code
+    out.mkdir(parents=True, exist_ok=True)
     font = ImageFont.truetype("arial.ttf", 18); big = ImageFont.truetype("arial.ttf", 26)
     items = []
     for split in splits:

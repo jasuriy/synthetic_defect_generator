@@ -14,9 +14,10 @@ Stages (run in order):
   python tools/auto_mask_pilot.py compare --model M1,M2             # original | Pro P1 | M1 P1 | M2 P1
 
 Frames come from fold_1 TRAIN only (never test): one clean part box, no leak box.
---cls 4553 (default): final drive (class 6), output output_pilot/.
---cls 4523: transmission (class 1), output output_pilot_4523/. Pass --cls on EVERY stage.
---cls 5812: exhaust pipe (class 2), output output_pilot_5812/. Frames have NO 5812 box; pipes have many
+Default output: synthetic_data/generation_steps/<code>_<name>/pilot/ (see synthetic_data/README.md).
+--cls 4553 (default): final drive (class 6).
+--cls 4523: transmission (class 1). Pass --cls on EVERY stage.
+--cls 5812: exhaust pipe (class 2). Frames have NO 5812 box; pipes have many
   003 boxes per image, so one clean 003 box per frame is picked, sized like the real 5812 boxes
   (5th pct short side .. 95th pct long side). Corrosion variants; no P2 masks (P2 was rejected on 4553).
 
@@ -43,6 +44,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 REPO = Path(__file__).resolve().parents[1]
+STEPS = REPO / "synthetic_data" / "generation_steps"
 sys.path.insert(0, str(REPO))
 # shortcut: imports the leak shapes from the sibling repo (untracked there); copy into defectgen if the pilot passes.
 LEAK_REPO = REPO.parent / "synthetic_leak_generator"
@@ -54,9 +56,9 @@ FOLD = Path(r"D:\techsphere_bek\techsphere_main\Part_detection_project\part_dete
 # 4523 boxes in fold_1 train (10% of clean 002 boxes are thin slivers under 62 px; real leaks are not).
 # 4553: 0, its pilot ran before this filter existed.
 CLASSES = {  # defect code: (part class id, leak class id, PartType value, output folder, min_side)
-    "4553": ("6", "13", "final_drive", REPO / "output_pilot", 0),          # final drive (007)
-    "4523": ("1", "8", "transmission", REPO / "output_pilot_4523", 157),   # transmission (002)
-    "5812": ("2", "9", "exhaust_pipe", REPO / "output_pilot_5812", 0),     # exhaust pipe (003), see size_range
+    "4553": ("6", "13", "final_drive", STEPS / "4553_final_drive_leak" / "pilot", 0),        # final drive (007)
+    "4523": ("1", "8", "transmission", STEPS / "4523_trans_oil_leak" / "pilot", 157),        # transmission (002)
+    "5812": ("2", "9", "exhaust_pipe", STEPS / "5812_exhaust_corrosion" / "pilot", 0),       # exhaust pipe (003), see size_range
 }
 CLS = "4553"
 PART_CLS, LEAK_CLS, PART_TYPE, OUT, MIN_SIDE = CLASSES[CLS]
@@ -443,18 +445,19 @@ def stage_labels(model, dest: Path):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("stage", choices=["masks", "generate", "review", "compare", "labels"])
-    ap.add_argument("--model", help="Gemini model; non-default output goes to output_pilot/<model>/")
+    ap.add_argument("--model", help="Gemini model; non-default output goes to <out>/<model>/")
     ap.add_argument("--methods", default="P1,P2")
     ap.add_argument("--cls", default="4553", choices=sorted(CLASSES))
     ap.add_argument("--variant", help="generate: override every frame's variant (own output folder)")
     ap.add_argument("--pad", type=float, help="generate: crop = part box + PAD per side, same mask (seam fix)")
     ap.add_argument("--n", type=int, default=N_FRAMES, help="masks: how many images to pick")
-    ap.add_argument("--dest", type=Path, default=REPO / "output_training", help="labels: where images/ and labels/ go")
+    ap.add_argument("--dest", type=Path, default=REPO / "synthetic_data" / "training_set" / "new_round",
+                    help="labels: where images/ and labels/ go; one folder per round")
     ap.add_argument("--exclude", type=Path, nargs="*", default=[],
                     help="masks: frames.json of earlier batches, their photos are not used again")
     ap.add_argument("--images", type=Path, help="masks: one image or a folder (YOLO .txt labels needed); "
                                                 "default fold_1 train")
-    ap.add_argument("--out", type=Path, help="output folder for every stage; default output_pilot_<cls>")
+    ap.add_argument("--out", type=Path, help="output folder for every stage; default generation_steps/<code>_<name>/pilot")
     a = ap.parse_args()
     CLS = a.cls
     PART_CLS, LEAK_CLS, PART_TYPE, OUT, MIN_SIDE = CLASSES[CLS]
